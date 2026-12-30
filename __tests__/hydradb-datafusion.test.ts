@@ -27,6 +27,14 @@ it.skipIf(!process.env.TEST_DATAFUSION_ADMIN)('indexes, traverses and replaces a
     expect(result.isError, item?.text).not.toBe(true);
     return JSON.parse(item!.text);
   }
+  async function index() {
+    await call('graph_index');
+    return vi.waitFor(async () => {
+      const status = await call('graph_status');
+      expect(status.indexing, status.indexing.error).toMatchObject({ state: 'done' });
+      return status;
+    }, { timeout: 60_000, interval: 500 });
+  }
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`);
@@ -35,14 +43,14 @@ it.skipIf(!process.env.TEST_DATAFUSION_ADMIN)('indexes, traverses and replaces a
     }));
     const path = join(root, 'demo.ts');
     writeFileSync(path, 'export function hello(){return 42}\nexport function caller(){return hello()}\n');
-    const first = await call('graph_index');
+    const first = await index();
     expect(first.files).toBe(1);
     expect(first.edges).toBeGreaterThan(0);
     const [hit] = await call('graph_search', { text: 'HELLO' });
     const incoming = await call('graph_neighbors', { symbol: hit.symbol, direction: 'in' });
     expect(incoming).toContainEqual(expect.objectContaining({ name: 'caller', relation: 'calls' }));
     writeFileSync(path, 'export function replacement(){return 1}\n');
-    expect((await call('graph_index')).snapshot).not.toBe(first.snapshot);
+    expect((await index()).snapshot).not.toBe(first.snapshot);
     expect(await call('graph_search', { text: 'hello' })).toEqual([]);
     expect(await call('graph_search', { text: 'replacement' })).toHaveLength(1);
   } finally {

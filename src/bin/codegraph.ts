@@ -3806,6 +3806,7 @@ async function publishHydraDB(
     const { HydraDB } = await import('../db/hydradb');
     const { CodeGraph } = await loadCodeGraph();
     const store = new HydraDB();
+    await store.status();
     const graph = await CodeGraph.init(projectPath);
     try {
       const result = await graph.indexAll({ scipIndexPath, verbose: options.verbose });

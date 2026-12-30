@@ -97,9 +97,9 @@ For a disposable local backend use `http://127.0.0.1:8443` and that node's token
 complete checkout. Use the same `--scip` inputs on each build if required.
 `CodeRepository.snapshot` selects the current `CodeFile` and `CodeSymbol`
 nodes; `CODE_EDGE.kind` identifies each relationship. Each row's `details`
-preserves the original metadata as JSON. Counts are checked before switching
-the pointer. Failed or interrupted writes can leave unreferenced snapshots;
-cleanup of the previous snapshot is best effort. This is not an incremental
+preserves the original metadata as JSON. Every batch is checked before the
+pointer moves. An interrupted write can leave an unreferenced snapshot; the next
+index of that repo removes it together with the previous one. This is not an incremental
 mirror or an import of an existing Spanner database.
 
 `HYDRADB_URL` selects this command set instead of legacy Spanner routing.
@@ -142,7 +142,10 @@ Connect a native MCP client to `http://127.0.0.1:8080/mcp` with header
 `Authorization: Bearer <MCP_TOKEN>`. Requests with browser origins are rejected.
 The stateless POST transport exposes `graph_status`, `graph_search` (text),
 `graph_neighbors` (symbol ID and direction `in` or `out`), and optionally
-`graph_index`. Search and neighbor results are capped at 50. Local stdio clients
+`graph_index`. `graph_index` returns immediately and indexes in the background;
+`graph_status` then reports `running`, `done` or `failed` with the error. That
+state lives in memory, so run one replica. Search and neighbor results are
+capped at 50. Local stdio clients
 can instead run `node dist/bin/codegraph.js serve --mcp` with the HydraDB env.
 
 From a second terminal with `MCP_TOKEN` set:
@@ -152,8 +155,7 @@ TEST_SYMBOL=handleRequest node scripts/test-hydradb-mcp.mjs --index
 ```
 
 Omit `--index` to test an existing graph without writing. Set `MCP_URL` to
-override the default local endpoint. Allow enough client and proxy timeout
-for an entire index, or run the CLI as an offline writer.
+override the default local endpoint.
 
 ## EC2
 
@@ -191,6 +193,8 @@ kubectl port-forward service/spannercg-mcp 8080:8080
 ```
 
 `/healthz` checks the process; `/readyz` queries the configured backend.
+If the backend's certificate comes from a private CA, mount the CA and set
+`NODE_EXTRA_CA_CERTS` to its path.
 The Service is ClusterIP only. Keep it private; use TLS if connecting
 outside a tunnel. Size scratch space and memory for the checkout. Restart
 the deployment after rotating credentials.

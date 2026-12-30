@@ -11,7 +11,7 @@ const transport = new StreamableHTTPClientTransport(url, {
 });
 
 async function call(name, args = {}) {
-  const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 900_000 });
+  const result = await client.callTool({ name, arguments: args });
   assert(!result.isError, result.content[0].text);
   return JSON.parse(result.content[0].text);
 }
@@ -21,7 +21,12 @@ try {
   const { tools } = await client.listTools();
   console.log(tools.map(tool => tool.name));
   if (process.argv.includes('--index')) await call('graph_index');
-  const status = await call('graph_status');
+  let status = await call('graph_status');
+  while (status.indexing?.state === 'running') {
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+    status = await call('graph_status');
+  }
+  assert.notEqual(status.indexing?.state, 'failed', status.indexing?.error);
   assert(status?.nodes > 0, 'No indexed symbols');
   console.log(status);
   if (process.env.TEST_SYMBOL) {
