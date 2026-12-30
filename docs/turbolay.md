@@ -6,6 +6,73 @@ parameterized Cypher over HTTP. No Spanner setup, credentials, local index or
 source upload is needed. Symbols can contain docstrings and signatures, so treat
 the database and MCP as private even though full source files aren't uploaded.
 
+## Local quickstart with DataFusion
+
+Use Node 24, npm, Bash, curl and OpenSSL. You need a current `graph-node`
+binary built with DataFusion. The public v0.6.0 image is too old for these
+queries. If building from a current graph engine source checkout, install
+its native prerequisites first, then run from **that checkout**:
+
+```bash
+if [ "$(uname -s)" = Linux ]; then
+  bash scripts/install_lagraph.sh "$HOME/.local/lagraph"
+  export LAGRAPH_LIB_DIR="$HOME/.local/lagraph/lib"
+fi
+cargo build --locked --features server-runtime,datafusion-cypher-engine --bin graph-node
+export GRAPH_NODE="$PWD/target/debug/graph-node"
+```
+
+**Terminal 1 — database.** If you already have the binary, set `GRAPH_NODE`
+to its absolute path instead. This creates a fresh local store and a private
+token file. Keep the process running.
+
+```bash
+umask 077
+export DEMO="$HOME/.local/share/spannercg-demo"
+mkdir -p "$DEMO/store" "$DEMO/cache" "$DEMO/source"
+test -s "$DEMO/token" || openssl rand -hex 32 > "$DEMO/token"
+export CLOUD_PROVIDER=local LOCAL_PATH="$DEMO/store" GRAPH_DATA_CACHE_DIR="$DEMO/cache"
+export GRAPH_NAMESPACE=default GRAPH_ID=default GRAPH_CELL_ID=cell-0 GRAPH_CELLS=cell-0
+export GRAPH_NODE_ID=node-0 GRAPH_BOLT_ADDR=127.0.0.1:7687
+export GRAPH_ADVERTISED_BOLT_ADDR="$GRAPH_BOLT_ADDR" GRAPH_BOLT_NODE_ADDRESSES="node-0=$GRAPH_BOLT_ADDR"
+export GRAPH_HTTP_ADDR=127.0.0.1:8443 GRAPH_ADMIN_ADDR=127.0.0.1:9090
+export GRAPH_AUTH_TOKEN_FILE="$DEMO/token" GRAPH_ALLOW_PLAINTEXT=true
+export GRAPH_CYPHER_ENGINE=datafusion RUST_MIN_STACK=33554432 GRAPH_USAGE_REPORT_ENABLED=false
+"$GRAPH_NODE"
+```
+
+**Terminal 2 — MCP.** From the SpannerCG checkout, confirm that the metrics
+line says `effective="datafusion"` before continuing. The sample uses a
+disposable checkout, not your own repository.
+
+```bash
+curl -fsS http://127.0.0.1:9090/readyz
+curl -fsS http://127.0.0.1:9090/metrics | grep '^graph_cypher_engine{'
+npm ci
+npm run build
+umask 077
+export DEMO="$HOME/.local/share/spannercg-demo"
+test -s "$DEMO/mcp-token" || openssl rand -hex 32 > "$DEMO/mcp-token"
+export MCP_TOKEN="$(cat "$DEMO/mcp-token")" TURBOLAY_TOKEN="$(cat "$DEMO/token")"
+export TURBOLAY_URL=http://127.0.0.1:8443 TURBOLAY_REPO=local-demo TURBOLAY_SOURCE="$DEMO/source"
+printf 'export function hello(){return 42}\nexport function caller(){return hello()}\n' > "$TURBOLAY_SOURCE/demo.ts"
+node dist/mcp/turbolay.js
+```
+
+**Terminal 3 — client.** From the SpannerCG checkout:
+
+```bash
+export MCP_TOKEN="$(cat "$HOME/.local/share/spannercg-demo/mcp-token")"
+TEST_SYMBOL=hello node scripts/test-turbolay-mcp.mjs --index
+```
+
+Expect four tools, one file, three nodes, three edges and two incoming
+relationships for `hello`. To use your own client, see [MCP](#mcp).
+To try a real checkout, stop terminal 2, change `TURBOLAY_SOURCE` to its
+absolute path and `TURBOLAY_REPO` to a new ID, then restart the server.
+Stop both servers with Ctrl+C. The demo store and tokens persist under
+`$HOME/.local/share/spannercg-demo` until you remove that directory.
+
 ## Index and query
 
 Use Node 24. Set `TURBOLAY_TOKEN` through your secret manager. Use a dedicated
