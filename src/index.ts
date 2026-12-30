@@ -2313,6 +2313,11 @@ export class CodeGraph {
     return this.contextBuilder.buildContext(input, options);
   }
 
+  async pushToTurbolay(store: import('./db/turbolay').Turbolay) {
+    if (this.attachMode) throw new Error('Publishing requires a local index');
+    return store.publish(this.db.getDb());
+  }
+
   // ===========================================================================
   // Spanner push (writer mode — docs/design/spanner-backend.md §3.2)
   // ===========================================================================
