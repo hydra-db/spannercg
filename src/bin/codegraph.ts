@@ -223,13 +223,24 @@ const chalk = {
 
 program
   .name('spannercg')
-  .description('Code intelligence and knowledge graph for any codebase, served from Google Cloud Spanner')
+  .description('Code intelligence and knowledge graph for any codebase, served from Turbolay or Google Cloud Spanner')
   .version(packageJson.version)
   // Parsed manually before commander runs (any argv position works); declared
   // here so they show up in --help. NO_COLOR / FORCE_COLOR env vars are also
   // honored, and piped output defaults to no color (#1281).
   .option('--color', 'force ANSI colors even when stdout is not a TTY')
   .option('--no-color', 'disable ANSI colors (NO_COLOR env is also honored)');
+
+program.hook('preAction', (_, command) => {
+  if (process.env.TURBOLAY_URL === undefined) return;
+  if (!process.env.TURBOLAY_URL.trim()) program.error('TURBOLAY_URL cannot be empty');
+  if (!['index', 'sync', 'serve', 'status', 'query', 'version'].includes(command.name())) {
+    program.error(`${command.name()} is not available with Turbolay`);
+  }
+  const opts = command.opts();
+  if (opts.repo && opts.repo !== process.env.TURBOLAY_REPO) program.error('Use TURBOLAY_REPO to select a repository');
+  if (opts.html || opts.dashboard) program.error('The Spanner dashboard is not available with Turbolay');
+});
 
 // Anonymous usage telemetry (see TELEMETRY.md): record the invoked subcommand
 // NAME only — never arguments or paths. Counts buffer locally; network sends
@@ -1465,7 +1476,7 @@ program
   .addOption(new Option('--ephemeral', 'Deprecated alias for --no-local-state').hideHelp())
   .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; scip?: string[]; localState?: boolean; ephemeral?: boolean; scipGuard?: boolean; storeSource?: boolean }) => {
     const projectPath = resolveProjectPath(pathArg);
-    const noLocalState = await resolveNoLocalState(projectPath, options);
+    const noLocalState = Boolean(process.env.TURBOLAY_URL) || await resolveNoLocalState(projectPath, options);
     const scipIndexPath = options.scip?.length ? options.scip.map((p) => path.resolve(p)) : undefined;
     if (scipIndexPath) {
       try {
@@ -1486,6 +1497,10 @@ program
         process.exit(1);
       }
 
+      if (process.env.TURBOLAY_URL) {
+        await publishTurbolay(projectPath, options, scipIndexPath);
+        return;
+      }
       if (noLocalState) {
         const { resolveWriterTargetSync } = await import('../db/attach-resolver');
         if (!resolveWriterTargetSync(projectPath)) {
@@ -1644,6 +1659,15 @@ program
       }
     }
 
+    if (process.env.TURBOLAY_URL) {
+      if (unsafeIndexRootReason(projectPath)) {
+        error('Refusing to sync an unsafe project root');
+        process.exitCode = 1;
+        return;
+      }
+      await publishTurbolay(projectPath, options, scipIndexPath);
+      return;
+    }
     const noLocalState = await resolveNoLocalState(projectPath, options);
 
     try {
@@ -1906,6 +1930,12 @@ program
   .option('--port <n>', 'Port for --dashboard (default 7317)', (v: string) => parseInt(v, 10))
   .action(async (pathArg: string | undefined, options: { json?: boolean; repo?: string; html?: string | boolean; dashboard?: boolean; port?: number }) => {
     const projectPath = resolveProjectPath(pathArg);
+
+    if (process.env.TURBOLAY_URL) {
+      const { Turbolay } = await import('../db/turbolay');
+      console.log(JSON.stringify(await new Turbolay().status(), null, options.json ? 0 : 2));
+      return;
+    }
 
     // Instance-level status portal (all repos on the shared Spanner instance),
     // distinct from the text views below.
@@ -2209,6 +2239,12 @@ program
     const projectPath = resolveProjectPath(options.path);
 
     try {
+      if (process.env.TURBOLAY_URL) {
+        const { Turbolay } = await import('../db/turbolay');
+        const rows = await new Turbolay().search(search, options.kind, Number(options.limit));
+        console.log(JSON.stringify(rows, null, options.json ? 0 : 2));
+        return;
+      }
       const { default: CodeGraph } = await loadCodeGraph();
       // `--repo` targets a repo on the shared instance (no local index needed);
       // otherwise the local project, which must be indexed.
@@ -3017,6 +3053,12 @@ program
   .action(async (options: { path?: string; mcp?: boolean; watch?: boolean }) => {
     const projectPath = options.path ? resolveProjectPath(options.path) : undefined;
 
+    if (options.mcp && process.env.TURBOLAY_URL) {
+      const { startStdio } = await import('../mcp/turbolay');
+      await startStdio(projectPath);
+      return;
+    }
+
     // Commander sets watch=false when --no-watch is passed. Route it through
     // the same env-var chokepoint the watcher and MCP server already honor.
     if (options.watch === false) {
@@ -3755,7 +3797,32 @@ for (const cmd of program.commands) {
   }
 }
 
-// Parse and run
+async function publishTurbolay(
+  projectPath: string, options: { quiet?: boolean; storeSource?: boolean; verbose?: boolean }, scipIndexPath?: string[],
+) {
+  const scratch = activateEphemeralScratch(projectPath);
+  try {
+    if (options.storeSource) throw new Error('Turbolay stores graph metadata only; omit --store-source');
+    const { Turbolay } = await import('../db/turbolay');
+    const { CodeGraph } = await loadCodeGraph();
+    const store = new Turbolay();
+    const graph = await CodeGraph.init(projectPath);
+    try {
+      const result = await graph.indexAll({ scipIndexPath, verbose: options.verbose });
+      if (!result.success || result.filesErrored || !result.filesIndexed) throw new Error('Index empty or incomplete; not publishing');
+      const summary = await graph.pushToTurbolay(store);
+      if (!options.quiet) console.log(JSON.stringify(summary));
+    } finally {
+      graph.destroy();
+    }
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  } finally {
+    scratch.cleanup();
+  }
+}
+
 program.parse();
 
 } // end main()
