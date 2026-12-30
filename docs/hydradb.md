@@ -98,9 +98,9 @@ complete checkout. Use the same `--scip` inputs on each build if required.
 `CodeRepository.snapshot` selects the current `CodeFile` and `CodeSymbol`
 nodes; `CODE_EDGE.kind` identifies each relationship. Each row's `details`
 preserves the original metadata as JSON. Every batch is checked before the
-pointer moves. An interrupted write can leave an unreferenced snapshot; the next
-index of that repo removes it together with the previous one. This is not an incremental
-mirror or an import of an existing Spanner database.
+pointer moves, and then the previous snapshot is removed. An index that is killed
+leaves an unreferenced snapshot, which the first index a day later removes. This is
+not an incremental mirror or an import of an existing Spanner database.
 
 `HYDRADB_URL` selects this command set instead of legacy Spanner routing.
 The Spanner portal, registry, cross-repo tools and source browsing are not

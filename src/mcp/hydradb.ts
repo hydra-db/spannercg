@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { isAbsolute, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -22,7 +22,7 @@ function tools(store: HydraDB, root = process.env.HYDRADB_SOURCE) {
     indexing = { state: 'running', startedAt };
     try {
       await promisify(execFile)(process.execPath, [
-        resolve(__dirname, '../bin/codegraph.js'), 'index', resolve(source), '--quiet', '--no-color',
+        resolve(__dirname, '../bin/codegraph.js'), 'index', realpathSync(source), '--quiet', '--no-color',
       ], { env: { ...process.env, MCP_TOKEN: undefined }, timeout: 1_800_000 });
       indexing = { state: 'done', startedAt, finishedAt: new Date().toISOString() };
     } catch (cause) {

@@ -3810,7 +3810,8 @@ async function publishHydraDB(
     const graph = await CodeGraph.init(projectPath);
     try {
       const result = await graph.indexAll({ scipIndexPath, verbose: options.verbose });
-      if (!result.success || result.filesErrored || !result.filesIndexed) throw new Error('Index empty or incomplete; not publishing');
+      const partial = result.errors.some(e => e.code === 'index_partial');
+      if (!result.success || partial || result.filesErrored || !result.filesIndexed) throw new Error('Index empty or incomplete; not publishing');
       const summary = await graph.pushToHydraDB(store);
       if (!options.quiet) console.log(JSON.stringify(summary));
     } finally {

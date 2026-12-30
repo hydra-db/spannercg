@@ -22,7 +22,7 @@ function vertex(...parts: string[]) {
 
 const symbols = `
   UNWIND $rows AS row MERGE (n {id:row.vertex})
-  SET n:CodeSymbol,n.repo=row.repo,n.snapshot=row.snapshot,n.symbol=row.symbol,n.name=row.name,
+  SET n:CodeSymbol,n.repo=row.repo,n.startedAt=row.startedAt,n.snapshot=row.snapshot,n.symbol=row.symbol,n.name=row.name,
       n.kind=row.kind,n.path=row.path,n.language=row.language,n.startLine=row.startLine,
       n.endLine=row.endLine,n.qualifiedName=row.qualifiedName,n.details=row.details
   RETURN count(n) AS written`;
@@ -35,7 +35,7 @@ const edges = `
   RETURN count(r) AS written`;
 const files = `
   UNWIND $rows AS row MERGE (n {id:row.vertex})
-  SET n:CodeFile,n.repo=row.repo,n.snapshot=row.snapshot,n.path=row.path,n.details=row.details
+  SET n:CodeFile,n.repo=row.repo,n.startedAt=row.startedAt,n.snapshot=row.snapshot,n.path=row.path,n.details=row.details
   RETURN count(n) AS written`;
 
 export class HydraDB {
@@ -109,14 +109,14 @@ export class HydraDB {
     { id: vertex(snapshot, 'node', symbol) });
   }
 
-  // Also clears what an interrupted index left behind.
-  private async removeAllExcept(snapshot: string) {
+  private async remove(snapshot: string, abandonedBefore = 0) {
     for (const label of ['CodeSymbol', 'CodeFile']) {
       let removed: unknown;
       do {
         [{ removed }] = await this.run(`
-          MATCH (n:${label} {repo:$repo}) WHERE n.snapshot <> $snapshot WITH n LIMIT 500
-          DETACH DELETE n RETURN count(n) AS removed`, { repo: this.repo, snapshot }) as [Row];
+          MATCH (n:${label}) WHERE n.snapshot=$snapshot OR (n.repo=$repo AND n.startedAt < $abandonedBefore)
+          WITH n LIMIT 500 DETACH DELETE n RETURN count(n) AS removed`,
+        { snapshot, repo: this.repo, abandonedBefore }) as [Row];
       } while (removed);
     }
   }
@@ -124,6 +124,7 @@ export class HydraDB {
   async publish(db: SqliteDatabase) {
     const previous = await this.status();
     const snapshot = randomUUID();
+    const startedAt = Date.now();
     const write = async (table: 'nodes' | 'edges' | 'files', query: string, map: (row: Row) => Row) => {
       let rows: Row[] = [];
       let size = 0;
@@ -150,11 +151,11 @@ export class HydraDB {
     const counts = { files: 0, nodes: 0, edges: 0 };
     try {
       counts.files = await write('files', files, row => ({
-        vertex: vertex(snapshot, 'file', String(row.path)), repo: this.repo, snapshot, path: row.path,
+        vertex: vertex(snapshot, 'file', String(row.path)), repo: this.repo, startedAt, snapshot, path: row.path,
         details: JSON.stringify(row),
       }));
       counts.nodes = await write('nodes', symbols, row => ({
-        vertex: vertex(snapshot, 'node', String(row.id)), repo: this.repo, snapshot, symbol: row.id, name: row.name,
+        vertex: vertex(snapshot, 'node', String(row.id)), repo: this.repo, startedAt, snapshot, symbol: row.id, name: row.name,
         path: row.file_path, kind: row.kind, language: row.language, startLine: row.start_line,
         endLine: row.end_line, qualifiedName: row.qualified_name, details: JSON.stringify(row),
       }));
@@ -163,7 +164,7 @@ export class HydraDB {
         source: vertex(snapshot, 'node', String(row.source)), target: vertex(snapshot, 'node', String(row.target)),
       }));
     } catch (error) {
-      await this.removeAllExcept(String(previous?.snapshot ?? '')).catch(() => undefined);
+      await this.remove(snapshot).catch(() => undefined);
       throw error;
     }
     await this.run(`
@@ -171,7 +172,9 @@ export class HydraDB {
       SET g:CodeRepository,g.repo=row.repo,g.snapshot=row.snapshot,
           g.files=row.files,g.nodes=row.nodes,g.edges=row.edges`,
     { rows: [{ vertex: vertex(this.repo), repo: this.repo, snapshot, ...counts }] });
-    await this.removeAllExcept(snapshot).catch(() => console.warn('Old snapshot cleanup failed'));
+    // An index killed halfway cannot clean up. No index runs for a day, so older snapshots are leftovers.
+    await this.remove(String(previous?.snapshot ?? ''), startedAt - 86_400_000)
+      .catch(() => console.warn('Old snapshot cleanup failed'));
     return { repo: this.repo, snapshot, ...counts };
   }
 }

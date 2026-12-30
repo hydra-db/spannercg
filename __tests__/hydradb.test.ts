@@ -41,7 +41,7 @@ describe('HydraDB Cypher', () => {
     expect(body.parameters).toMatchObject({ snapshot: 'active', text: text.toLowerCase() });
   });
 
-  it('keeps the old snapshot when a batch fails and removes everything else of that repo', async () => {
+  it('keeps the old snapshot when a batch fails and cleans only the staged snapshot', async () => {
     const request = vi.fn().mockResolvedValueOnce(page({ snapshot: 'old' }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(page({ removed: 500 })).mockResolvedValueOnce(page({ removed: 0 }))
@@ -55,8 +55,7 @@ describe('HydraDB Cypher', () => {
     expect(queries).toHaveLength(5);
     for (const cleanup of queries.slice(2)) {
       expect(cleanup.query).toContain('DETACH DELETE');
-      expect(cleanup.query).toContain('n.snapshot <> $snapshot');
-      expect(cleanup.parameters).toEqual({ repo: row.repo, snapshot: 'old' });
+      expect(cleanup.parameters).toEqual({ snapshot: row.snapshot, repo: row.repo, abandonedBefore: 0 });
     }
   });
 
