@@ -35,19 +35,19 @@ const files = `
   UNWIND $rows AS row MERGE (n {id:row.vertex})
   SET n:CodeFile,n.snapshot=row.snapshot,n.path=row.path,n.details=row.details`;
 
-export class Turbolay {
-  private readonly repo = required('TURBOLAY_REPO');
-  private readonly token = required('TURBOLAY_TOKEN');
-  private readonly queryUrl = new URL(required('TURBOLAY_URL'));
-  private readonly namespace = process.env.TURBOLAY_NAMESPACE || 'default';
-  private readonly cell = process.env.TURBOLAY_CELL || 'cell-0';
+export class HydraDB {
+  private readonly repo = required('HYDRADB_REPO');
+  private readonly token = required('HYDRADB_TOKEN');
+  private readonly queryUrl = new URL(required('HYDRADB_URL'));
+  private readonly namespace = process.env.HYDRADB_NAMESPACE || 'default';
+  private readonly cell = process.env.HYDRADB_CELL || 'cell-0';
 
   constructor() {
     const url = this.queryUrl;
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-      throw new Error('TURBOLAY_URL must be an HTTP(S) base URL');
+      throw new Error('HYDRADB_URL must be an HTTP(S) base URL');
     }
-    url.pathname = `${url.pathname.replace(/\/$/, '')}/v1/graphs/${encodeURIComponent(process.env.TURBOLAY_GRAPH || 'default')}/query`;
+    url.pathname = `${url.pathname.replace(/\/$/, '')}/v1/graphs/${encodeURIComponent(process.env.HYDRADB_GRAPH || 'default')}/query`;
   }
 
   private async run(query: string, parameters: Row): Promise<Row[]> {
@@ -61,11 +61,11 @@ export class Turbolay {
     });
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { error?: { code?: string } } | null;
-      throw new Error(`Turbolay HTTP ${response.status}: ${body?.error?.code ?? 'query failed'}`);
+      throw new Error(`HydraDB HTTP ${response.status}: ${body?.error?.code ?? 'query failed'}`);
     }
     const page = await response.json() as Page;
     if (page.next_cursor || !Array.isArray(page.columns) || !Array.isArray(page.rows)) {
-      throw new Error('Incomplete Turbolay response');
+      throw new Error('Incomplete HydraDB response');
     }
     return page.rows.map(row => Object.fromEntries(page.columns.map((key, i) => [key, row[i]!.value ?? null])));
   }
@@ -148,12 +148,12 @@ export class Turbolay {
       }));
       for (const [label, total] of [['CodeFile', counts.files], ['CodeSymbol', counts.nodes]] as const) {
         const [check] = await this.run(`MATCH (n:${label} {snapshot:$snapshot}) RETURN count(n) AS total`, { snapshot });
-        if (check?.total !== total) throw new Error(`Incomplete Turbolay ${label} write`);
+        if (check?.total !== total) throw new Error(`Incomplete HydraDB ${label} write`);
       }
       const [check] = await this.run(`
         MATCH (a:CodeSymbol {snapshot:$snapshot})-[r:CODE_EDGE]->(b:CodeSymbol)
         RETURN count(r) AS total`, { snapshot });
-      if (check?.total !== counts.edges) throw new Error('Incomplete Turbolay edge write');
+      if (check?.total !== counts.edges) throw new Error('Incomplete HydraDB edge write');
     } catch (error) {
       await this.remove(snapshot).catch(() => undefined);
       throw error;

@@ -223,7 +223,7 @@ const chalk = {
 
 program
   .name('spannercg')
-  .description('Code intelligence and knowledge graph for any codebase, served from Turbolay or Google Cloud Spanner')
+  .description('Code intelligence and knowledge graph for any codebase, served from HydraDB or Google Cloud Spanner')
   .version(packageJson.version)
   // Parsed manually before commander runs (any argv position works); declared
   // here so they show up in --help. NO_COLOR / FORCE_COLOR env vars are also
@@ -232,14 +232,14 @@ program
   .option('--no-color', 'disable ANSI colors (NO_COLOR env is also honored)');
 
 program.hook('preAction', (_, command) => {
-  if (process.env.TURBOLAY_URL === undefined) return;
-  if (!process.env.TURBOLAY_URL.trim()) program.error('TURBOLAY_URL cannot be empty');
+  if (process.env.HYDRADB_URL === undefined) return;
+  if (!process.env.HYDRADB_URL.trim()) program.error('HYDRADB_URL cannot be empty');
   if (!['index', 'sync', 'serve', 'status', 'query', 'version'].includes(command.name())) {
-    program.error(`${command.name()} is not available with Turbolay`);
+    program.error(`${command.name()} is not available with HydraDB`);
   }
   const opts = command.opts();
-  if (opts.repo && opts.repo !== process.env.TURBOLAY_REPO) program.error('Use TURBOLAY_REPO to select a repository');
-  if (opts.html || opts.dashboard) program.error('The Spanner dashboard is not available with Turbolay');
+  if (opts.repo && opts.repo !== process.env.HYDRADB_REPO) program.error('Use HYDRADB_REPO to select a repository');
+  if (opts.html || opts.dashboard) program.error('The Spanner dashboard is not available with HydraDB');
 });
 
 // Anonymous usage telemetry (see TELEMETRY.md): record the invoked subcommand
@@ -1476,7 +1476,7 @@ program
   .addOption(new Option('--ephemeral', 'Deprecated alias for --no-local-state').hideHelp())
   .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; scip?: string[]; localState?: boolean; ephemeral?: boolean; scipGuard?: boolean; storeSource?: boolean }) => {
     const projectPath = resolveProjectPath(pathArg);
-    const noLocalState = Boolean(process.env.TURBOLAY_URL) || await resolveNoLocalState(projectPath, options);
+    const noLocalState = Boolean(process.env.HYDRADB_URL) || await resolveNoLocalState(projectPath, options);
     const scipIndexPath = options.scip?.length ? options.scip.map((p) => path.resolve(p)) : undefined;
     if (scipIndexPath) {
       try {
@@ -1497,8 +1497,8 @@ program
         process.exit(1);
       }
 
-      if (process.env.TURBOLAY_URL) {
-        await publishTurbolay(projectPath, options, scipIndexPath);
+      if (process.env.HYDRADB_URL) {
+        await publishHydraDB(projectPath, options, scipIndexPath);
         return;
       }
       if (noLocalState) {
@@ -1659,13 +1659,13 @@ program
       }
     }
 
-    if (process.env.TURBOLAY_URL) {
+    if (process.env.HYDRADB_URL) {
       if (unsafeIndexRootReason(projectPath)) {
         error('Refusing to sync an unsafe project root');
         process.exitCode = 1;
         return;
       }
-      await publishTurbolay(projectPath, options, scipIndexPath);
+      await publishHydraDB(projectPath, options, scipIndexPath);
       return;
     }
     const noLocalState = await resolveNoLocalState(projectPath, options);
@@ -1931,9 +1931,9 @@ program
   .action(async (pathArg: string | undefined, options: { json?: boolean; repo?: string; html?: string | boolean; dashboard?: boolean; port?: number }) => {
     const projectPath = resolveProjectPath(pathArg);
 
-    if (process.env.TURBOLAY_URL) {
-      const { Turbolay } = await import('../db/turbolay');
-      console.log(JSON.stringify(await new Turbolay().status(), null, options.json ? 0 : 2));
+    if (process.env.HYDRADB_URL) {
+      const { HydraDB } = await import('../db/hydradb');
+      console.log(JSON.stringify(await new HydraDB().status(), null, options.json ? 0 : 2));
       return;
     }
 
@@ -2239,9 +2239,9 @@ program
     const projectPath = resolveProjectPath(options.path);
 
     try {
-      if (process.env.TURBOLAY_URL) {
-        const { Turbolay } = await import('../db/turbolay');
-        const rows = await new Turbolay().search(search, options.kind, Number(options.limit));
+      if (process.env.HYDRADB_URL) {
+        const { HydraDB } = await import('../db/hydradb');
+        const rows = await new HydraDB().search(search, options.kind, Number(options.limit));
         console.log(JSON.stringify(rows, null, options.json ? 0 : 2));
         return;
       }
@@ -3053,8 +3053,8 @@ program
   .action(async (options: { path?: string; mcp?: boolean; watch?: boolean }) => {
     const projectPath = options.path ? resolveProjectPath(options.path) : undefined;
 
-    if (options.mcp && process.env.TURBOLAY_URL) {
-      const { startStdio } = await import('../mcp/turbolay');
+    if (options.mcp && process.env.HYDRADB_URL) {
+      const { startStdio } = await import('../mcp/hydradb');
       await startStdio(projectPath);
       return;
     }
@@ -3797,20 +3797,20 @@ for (const cmd of program.commands) {
   }
 }
 
-async function publishTurbolay(
+async function publishHydraDB(
   projectPath: string, options: { quiet?: boolean; storeSource?: boolean; verbose?: boolean }, scipIndexPath?: string[],
 ) {
   const scratch = activateEphemeralScratch(projectPath);
   try {
-    if (options.storeSource) throw new Error('Turbolay stores graph metadata only; omit --store-source');
-    const { Turbolay } = await import('../db/turbolay');
+    if (options.storeSource) throw new Error('HydraDB stores graph metadata only; omit --store-source');
+    const { HydraDB } = await import('../db/hydradb');
     const { CodeGraph } = await loadCodeGraph();
-    const store = new Turbolay();
+    const store = new HydraDB();
     const graph = await CodeGraph.init(projectPath);
     try {
       const result = await graph.indexAll({ scipIndexPath, verbose: options.verbose });
       if (!result.success || result.filesErrored || !result.filesIndexed) throw new Error('Index empty or incomplete; not publishing');
-      const summary = await graph.pushToTurbolay(store);
+      const summary = await graph.pushToHydraDB(store);
       if (!options.quiet) console.log(JSON.stringify(summary));
     } finally {
       graph.destroy();

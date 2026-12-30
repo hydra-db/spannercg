@@ -9,16 +9,16 @@ import { expect, it, vi } from 'vitest';
 
 it.skipIf(!process.env.TEST_DATAFUSION_ADMIN)('indexes, traverses and replaces a graph on local DataFusion over MCP', async () => {
   const admin = new URL(process.env.TEST_DATAFUSION_ADMIN!);
-  const db = new URL(process.env.TURBOLAY_URL!);
+  const db = new URL(process.env.HYDRADB_URL!);
   for (const url of [admin, db]) expect(['127.0.0.1', 'localhost']).toContain(url.hostname);
   const metrics = await fetch(new URL('/metrics', admin));
   expect(await metrics.text()).toContain('graph_cypher_engine{configured="datafusion",effective="datafusion"} 1');
   const root = mkdtempSync(join(tmpdir(), 'graph-test-'));
   const token = randomUUID();
-  vi.stubEnv('TURBOLAY_SOURCE', root);
-  vi.stubEnv('TURBOLAY_REPO', randomUUID());
+  vi.stubEnv('HYDRADB_SOURCE', root);
+  vi.stubEnv('HYDRADB_REPO', randomUUID());
   vi.stubEnv('MCP_TOKEN', token);
-  const { httpServer } = require('../dist/mcp/turbolay.js') as typeof import('../src/mcp/turbolay');
+  const { httpServer } = require('../dist/mcp/hydradb.js') as typeof import('../src/mcp/hydradb');
   const server = httpServer();
   const client = new Client({ name: 'test', version: '1' });
   async function call(name: string, args = {}) {

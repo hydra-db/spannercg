@@ -1,7 +1,7 @@
-# Turbolay code graph
+# HydraDB code graph
 
 The CLI runs the existing parser, resolver and optional SCIP overlay in temporary
-SQLite storage. It publishes files, symbols and directed edges to Turbolay with
+SQLite storage. It publishes files, symbols and directed edges to HydraDB with
 parameterized Cypher over HTTP. No Spanner setup, credentials, local index or
 source upload is needed. Symbols can contain docstrings and signatures, so treat
 the database and MCP as private even though full source files aren't uploaded.
@@ -53,38 +53,38 @@ npm run build
 umask 077
 export DEMO="$HOME/.local/share/spannercg-demo"
 test -s "$DEMO/mcp-token" || openssl rand -hex 32 > "$DEMO/mcp-token"
-export MCP_TOKEN="$(cat "$DEMO/mcp-token")" TURBOLAY_TOKEN="$(cat "$DEMO/token")"
-export TURBOLAY_URL=http://127.0.0.1:8443 TURBOLAY_REPO=local-demo TURBOLAY_SOURCE="$DEMO/source"
-printf 'export function hello(){return 42}\nexport function caller(){return hello()}\n' > "$TURBOLAY_SOURCE/demo.ts"
-node dist/mcp/turbolay.js
+export MCP_TOKEN="$(cat "$DEMO/mcp-token")" HYDRADB_TOKEN="$(cat "$DEMO/token")"
+export HYDRADB_URL=http://127.0.0.1:8443 HYDRADB_REPO=local-demo HYDRADB_SOURCE="$DEMO/source"
+printf 'export function hello(){return 42}\nexport function caller(){return hello()}\n' > "$HYDRADB_SOURCE/demo.ts"
+node dist/mcp/hydradb.js
 ```
 
 **Terminal 3 — client.** From the SpannerCG checkout:
 
 ```bash
 export MCP_TOKEN="$(cat "$HOME/.local/share/spannercg-demo/mcp-token")"
-TEST_SYMBOL=hello node scripts/test-turbolay-mcp.mjs --index
+TEST_SYMBOL=hello node scripts/test-hydradb-mcp.mjs --index
 ```
 
 Expect four tools, one file, three nodes, three edges and two incoming
 relationships for `hello`. To use your own client, see [MCP](#mcp).
-To try a real checkout, stop terminal 2, change `TURBOLAY_SOURCE` to its
-absolute path and `TURBOLAY_REPO` to a new ID, then restart the server.
+To try a real checkout, stop terminal 2, change `HYDRADB_SOURCE` to its
+absolute path and `HYDRADB_REPO` to a new ID, then restart the server.
 Stop both servers with Ctrl+C. The demo store and tokens persist under
 `$HOME/.local/share/spannercg-demo` until you remove that directory.
 
 ## Index and query
 
-Use Node 24. Set `TURBOLAY_TOKEN` through your secret manager. Use a dedicated
-graph and a unique stable `TURBOLAY_REPO` for each checkout you want to serve.
+Use Node 24. Set `HYDRADB_TOKEN` through your secret manager. Use a dedicated
+graph and a unique stable `HYDRADB_REPO` for each checkout you want to serve.
 The graph and its write-capable cell must already exist.
 
 ```sh
 npm ci
 npm run build
-export TURBOLAY_URL=https://turbolay.example.com
-export TURBOLAY_REPO=team/service
-export TURBOLAY_GRAPH=default TURBOLAY_NAMESPACE=default TURBOLAY_CELL=cell-0
+export HYDRADB_URL=https://hydradb.example.com
+export HYDRADB_REPO=team/service
+export HYDRADB_GRAPH=default HYDRADB_NAMESPACE=default HYDRADB_CELL=cell-0
 node dist/bin/codegraph.js index /path/to/checkout
 node dist/bin/codegraph.js status --json
 node dist/bin/codegraph.js query handleRequest --limit 10
@@ -102,7 +102,7 @@ the pointer. Failed or interrupted writes can leave unreferenced snapshots;
 cleanup of the previous snapshot is best effort. This is not an incremental
 mirror or an import of an existing Spanner database.
 
-`TURBOLAY_URL` selects this command set instead of legacy Spanner routing.
+`HYDRADB_URL` selects this command set instead of legacy Spanner routing.
 The Spanner portal, registry, cross-repo tools and source browsing are not
 part of this service. Re-index from source rather than running `setup`.
 
@@ -114,11 +114,11 @@ Use a fresh local store, loopback listeners and a test token. The public v0.6.0
 image's DataFusion implementation lacks required mutation support; its default
 engine is not DataFusion.
 
-After building this project, set `TURBOLAY_TOKEN` and run:
+After building this project, set `HYDRADB_TOKEN` and run:
 
 ```sh
-TEST_DATAFUSION_ADMIN=http://127.0.0.1:9090 TURBOLAY_URL=http://127.0.0.1:8443 \
-  npx vitest run __tests__/turbolay-datafusion.test.ts
+TEST_DATAFUSION_ADMIN=http://127.0.0.1:9090 HYDRADB_URL=http://127.0.0.1:8443 \
+  npx vitest run __tests__/hydradb-datafusion.test.ts
 ```
 
 The test checks the effective engine in `/metrics`, starts a local HTTP MCP,
@@ -128,14 +128,14 @@ then replaces the graph. It leaves the final snapshot in the test store.
 ## MCP
 
 Set `MCP_TOKEN` to a separate, random bearer secret for Streamable HTTP.
-Leave `TURBOLAY_SOURCE` unset for read-only tools, ideally with a read-only DB
+Leave `HYDRADB_SOURCE` unset for read-only tools, ideally with a read-only DB
 credential. Set it to an absolute, trusted checkout to enable `graph_index`;
 any authenticated client can then replace that repo's graph. Clients cannot
 choose a server path or submit arbitrary queries.
 
 ```sh
-export TURBOLAY_SOURCE=/path/to/checkout
-node dist/mcp/turbolay.js
+export HYDRADB_SOURCE=/path/to/checkout
+node dist/mcp/hydradb.js
 ```
 
 Connect a native MCP client to `http://127.0.0.1:8080/mcp` with header
@@ -143,12 +143,12 @@ Connect a native MCP client to `http://127.0.0.1:8080/mcp` with header
 The stateless POST transport exposes `graph_status`, `graph_search` (text),
 `graph_neighbors` (symbol ID and direction `in` or `out`), and optionally
 `graph_index`. Search and neighbor results are capped at 50. Local stdio clients
-can instead run `node dist/bin/codegraph.js serve --mcp` with the Turbolay env.
+can instead run `node dist/bin/codegraph.js serve --mcp` with the HydraDB env.
 
 From a second terminal with `MCP_TOKEN` set:
 
 ```sh
-TEST_SYMBOL=handleRequest node scripts/test-turbolay-mcp.mjs --index
+TEST_SYMBOL=handleRequest node scripts/test-hydradb-mcp.mjs --index
 ```
 
 Omit `--index` to test an existing graph without writing. Set `MCP_URL` to
@@ -157,10 +157,10 @@ for an entire index, or run the CLI as an offline writer.
 
 ## EC2
 
-Use an instance with Docker and private network access to Turbolay. Build
+Use an instance with Docker and private network access to HydraDB. Build
 from this checkout. Put the variables above, including both tokens, in a
 mode-0600 env file outside the build context (plain `KEY=value`, no `export`).
-Use `TURBOLAY_SOURCE=/source` inside the container. The mounted directory
+Use `HYDRADB_SOURCE=/source` inside the container. The mounted directory
 must be readable by UID 1000. Keep port 8080 off the public security group.
 
 ```sh
@@ -178,8 +178,8 @@ the local client instructions. Only the MCP token is needed on the laptop.
 Push the image to your registry and edit [kustomization.yaml](../deploy/k8s/kustomization.yaml)
 to select its tag, backend and repo. Provision `spannercg-source` as a PVC
 containing that checkout at its root. For read-only serving remove the PVC
-volume, its mount and `TURBOLAY_SOURCE`. Provide `spannercg-credentials` via
-your cluster secret manager or a protected env file with only `TURBOLAY_TOKEN`
+volume, its mount and `HYDRADB_SOURCE`. Provide `spannercg-credentials` via
+your cluster secret manager or a protected env file with only `HYDRADB_TOKEN`
 and `MCP_TOKEN`. Use the intended namespace consistently.
 
 ```sh

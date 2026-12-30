@@ -8,16 +8,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod/v4';
-import { required, Turbolay } from '../db/turbolay';
+import { required, HydraDB } from '../db/hydradb';
 
-function tools(store: Turbolay, root = process.env.TURBOLAY_SOURCE) {
+function tools(store: HydraDB, root = process.env.HYDRADB_SOURCE) {
   if (root && (!isAbsolute(root) || !statSync(root).isDirectory())) {
-    throw new Error('TURBOLAY_SOURCE must be an absolute checkout directory');
+    throw new Error('HYDRADB_SOURCE must be an absolute checkout directory');
   }
   let indexing = false;
   const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
   return () => {
-    const server = new McpServer({ name: 'spannercg-turbolay', version: '1.0.0' });
+    const server = new McpServer({ name: 'spannercg-hydradb', version: '1.0.0' });
     server.registerTool('graph_status', { description: 'Current repository snapshot and graph counts.' },
       async () => result(await store.status()));
     server.registerTool('graph_search', {
@@ -52,12 +52,12 @@ function tools(store: Turbolay, root = process.env.TURBOLAY_SOURCE) {
 }
 
 export async function startStdio(root?: string) {
-  await tools(new Turbolay(), root)().connect(new StdioServerTransport());
+  await tools(new HydraDB(), root)().connect(new StdioServerTransport());
 }
 
 export function httpServer() {
   const expected = Buffer.from(`Bearer ${required('MCP_TOKEN')}`);
-  const store = new Turbolay();
+  const store = new HydraDB();
   const createMcp = tools(store);
   return createServer(async (req, res) => {
     if (req.url === '/healthz') return res.writeHead(200).end();
