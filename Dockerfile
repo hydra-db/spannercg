@@ -6,6 +6,7 @@ COPY src src
 RUN npm run build && npm pkg delete dependencies.@google-cloud/spanner && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules node_modules
