@@ -22,6 +22,7 @@ function reason(cause: unknown) {
 export class Indexer {
   private readonly pending = new Set<string>();
   private last = Promise.resolve();
+  private turn = Promise.resolve();
 
   constructor(private readonly prefix: string) {
     const { username, password } = new URL(prefix);
@@ -52,7 +53,8 @@ export class Indexer {
       if (!indexing || !await this.due(repo, indexing)) continue;
       // An index may have finished since the list was read.
       await this.enqueue(repo, async () =>
-        isDeepStrictEqual((await new HydraDB(repo).status())?.indexing, indexing));
+        isDeepStrictEqual((await new HydraDB(repo).status())?.indexing, indexing),
+      ).catch(error => console.error(`Cannot queue ${repo}: ${error}`));
     }
   }
 
@@ -60,21 +62,20 @@ export class Indexer {
     if (state === 'queued' || state === 'running') return true;
     if (Date.now() - Date.parse(finishedAt) < 24 * HOUR) return false;
     if (state === 'failed' && attempts <= ATTEMPTS) return true;
-    // A repo that cannot be read is queued too, so that graph_status shows why.
-    return await this.head(repo).catch(() => undefined) !== commit;
+    const head = await this.head(repo).catch(() => undefined);
+    // A repo that became unreadable is queued too, so that graph_status shows why.
+    return head ? head !== commit : state === 'done';
   }
 
-  /** Reserves the repo before `prepare` waits for the database, so that it is never queued twice. */
-  private async enqueue(repo: string, prepare: () => Promise<boolean>) {
-    if (this.pending.has(repo)) return;
-    this.pending.add(repo);
-    let ready = false;
-    try {
-      ready = await prepare();
-    } finally {
-      if (!ready) this.pending.delete(repo);
-    }
-    if (ready) this.last = this.last.then(() => this.index(repo)).finally(() => this.pending.delete(repo));
+  /** Prepares one repo at a time, so that concurrent calls cannot queue a repo twice. */
+  private enqueue(repo: string, prepare: () => Promise<boolean>) {
+    const turn = this.turn.then(async () => {
+      if (this.pending.has(repo) || !await prepare()) return;
+      this.pending.add(repo);
+      this.last = this.last.then(() => this.index(repo)).finally(() => this.pending.delete(repo));
+    });
+    this.turn = turn.catch(() => undefined);
+    return turn;
   }
 
   private async index(repo: string) {
