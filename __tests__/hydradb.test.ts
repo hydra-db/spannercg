@@ -157,6 +157,7 @@ describe('graph_index', () => {
       fresh: { state: 'done', commit: 'an older one', finishedAt: new Date().toISOString() },
       flaky: { state: 'failed', commit: head('flaky'), finishedAt, attempts: 2 },
       'too-big': { state: 'failed', commit: head('too-big'), finishedAt, attempts: 3 },
+      'too-big-and-unreadable': { state: 'failed', commit: 'any', finishedAt, attempts: 3 },
       fixed: { state: 'failed', commit: 'an older one', finishedAt, attempts: 3 },
       moved: { state: 'done', commit: 'an older one', finishedAt },
     });
@@ -184,15 +185,25 @@ describe('graph_index', () => {
     await indexer['last'];
   });
 
-  it('queues a repo once for concurrent calls, and again after the database failed', async () => {
+  it('queues a repo once for concurrent calls, also when the database fails for one of them', async () => {
     repo('one');
     const { history } = registry();
     const indexer = new Indexer(`file://${root}/`);
     vi.mocked(HydraDB.prototype.track).mockRejectedValueOnce(new Error('HTTP 503'));
-    await expect(indexer.add(['one'])).rejects.toThrow('503');
-    await Promise.all([indexer.add(['one', 'one']), indexer.add(['one'])]);
+    const calls = await Promise.allSettled([['one'], ['one', 'one'], ['one']].map(names => indexer.add(names)));
+    expect(calls.map(call => call.status).sort()).toEqual(['fulfilled', 'fulfilled', 'rejected']);
     await indexer['last'];
     expect(history).toEqual(['one queued', 'one running', 'one failed']);
+  }, 30_000);
+
+  it('continues with the next repo when the state of one cannot be read', async () => {
+    repo('two');
+    const { history } = registry({ one: { state: 'queued' }, two: { state: 'queued' } });
+    vi.mocked(HydraDB.prototype.status).mockRejectedValueOnce(new Error('HTTP 503'));
+    const indexer = new Indexer(`file://${root}/`);
+    await indexer['resume']();
+    await indexer['last'];
+    expect(history).toEqual(['two running', 'two failed']);
   }, 30_000);
 
   it('removes what a killed server left in the scratch directory', async () => {
