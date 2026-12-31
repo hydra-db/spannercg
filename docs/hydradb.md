@@ -101,15 +101,16 @@ complete checkout. Use the same `--scip` inputs on each build if required.
 `CodeRepository.snapshot` selects the current `CodeFile` and `CodeSymbol`
 nodes, whose `part` starts with it; `CODE_EDGE.kind` identifies each relationship. Each row's `details`
 preserves the original metadata as JSON. Every batch is checked before the
-pointer moves, and then the previous snapshot is removed. An index that is killed
-leaves an unreferenced snapshot, which the first index a day later removes. This is
-not an incremental mirror or an import of an existing Spanner database.
+pointer moves, and then older snapshots are removed, also those that a killed index
+left behind. This is not an incremental mirror or an import of an existing Spanner
+database.
 
 Each repo can have its own graph namespace: `{repo}` in `HYDRADB_NAMESPACE` stands
 for the repo name in base64url. The `CodeRepository` nodes are then in the
 namespace of the name `repos`. Without `{repo}` all repos share one namespace.
 A search reads the symbols of a repo in 8 parts, because the database stops a
-query at 100,000 rows. That is enough for about 800,000 symbols per repo.
+query at 100,000 rows. That is enough for about 800,000 symbols per repo. Graphs
+from before the parts existed are not searchable: use a new namespace and index again.
 
 `HYDRADB_URL` selects this command set instead of legacy Spanner routing.
 The Spanner portal, registry, cross-repo tools and source browsing are not
@@ -159,8 +160,10 @@ Connect a native MCP client to `http://127.0.0.1:8080/mcp` with header
 `graph_index` returns immediately. The server clones the default branch of one
 repo after the other into its temporary directory and indexes it. `graph_status`
 reports `queued`, `running`, `done` or `failed` with the error. Once a day the
-server rebuilds the repos whose default branch moved. The list is in the
-database, so a restarted server continues where it stopped. Run one replica.
+server rebuilds the repos whose default branch moved and retries the failed ones.
+The list is in the database, so a restarted server continues where it stopped. A repo
+that stops the server twice, most likely because it needs more memory, is not tried
+again until its default branch moves or a client calls `graph_index`. Run one replica.
 
 Any authenticated client can index and read every repo that `GIT_TOKEN` can
 read under the prefix. Clients cannot choose another host or a server path, or
