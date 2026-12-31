@@ -1,7 +1,7 @@
 # SpannerCG
 
-**[Turbolay quickstart: CLI, remote MCP, EC2 and Kubernetes](docs/turbolay.md).**
-Set `TURBOLAY_URL` to publish and query code graphs over HTTP Cypher without Spanner setup. The Docker image runs this MCP service and excludes the Spanner SDK. The instructions below describe the legacy Spanner deployment.
+**[HydraDB quickstart: CLI, remote MCP, EC2 and Kubernetes](docs/hydradb.md).**
+Set `HYDRADB_URL` to publish and query code graphs over HTTP Cypher without Spanner setup. The Docker image runs this MCP service and excludes the Spanner SDK. The instructions below describe the legacy Spanner deployment.
 
 **One shared code graph for your whole team, served from Google Cloud Spanner.** The platform team indexes each repo once and publishes its graph to a shared Spanner instance. Every engineer's AI agent then reads that same graph: no local indexing, no per-repo setup. Ask how something works and get the exact source, the call paths, and the blast radius in one call, for repos you cloned and repos you never did. Local deployment on a single machine is also supported via [Spanner Omni](#run-locally-with-spanner-omni-instead-of-cloud-spanner).
 

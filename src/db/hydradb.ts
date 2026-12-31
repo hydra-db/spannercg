@@ -22,32 +22,35 @@ function vertex(...parts: string[]) {
 
 const symbols = `
   UNWIND $rows AS row MERGE (n {id:row.vertex})
-  SET n:CodeSymbol,n.snapshot=row.snapshot,n.symbol=row.symbol,n.name=row.name,
+  SET n:CodeSymbol,n.repo=row.repo,n.startedAt=row.startedAt,n.snapshot=row.snapshot,n.symbol=row.symbol,n.name=row.name,
       n.kind=row.kind,n.path=row.path,n.language=row.language,n.startLine=row.startLine,
-      n.endLine=row.endLine,n.qualifiedName=row.qualifiedName,n.details=row.details`;
+      n.endLine=row.endLine,n.qualifiedName=row.qualifiedName,n.details=row.details
+  RETURN count(n) AS written`;
 const edges = `
   UNWIND $rows AS row
   MATCH (a:CodeSymbol {id:row.source})
   MATCH (b:CodeSymbol {id:row.target})
   MERGE (a)-[r:CODE_EDGE {id:row.vertex}]->(b)
-  SET r.kind=row.kind,r.details=row.details`;
+  SET r.kind=row.kind,r.details=row.details
+  RETURN count(r) AS written`;
 const files = `
   UNWIND $rows AS row MERGE (n {id:row.vertex})
-  SET n:CodeFile,n.snapshot=row.snapshot,n.path=row.path,n.details=row.details`;
+  SET n:CodeFile,n.repo=row.repo,n.startedAt=row.startedAt,n.snapshot=row.snapshot,n.path=row.path,n.details=row.details
+  RETURN count(n) AS written`;
 
-export class Turbolay {
-  private readonly repo = required('TURBOLAY_REPO');
-  private readonly token = required('TURBOLAY_TOKEN');
-  private readonly queryUrl = new URL(required('TURBOLAY_URL'));
-  private readonly namespace = process.env.TURBOLAY_NAMESPACE || 'default';
-  private readonly cell = process.env.TURBOLAY_CELL || 'cell-0';
+export class HydraDB {
+  private readonly repo = required('HYDRADB_REPO');
+  private readonly token = required('HYDRADB_TOKEN');
+  private readonly queryUrl = new URL(required('HYDRADB_URL'));
+  private readonly namespace = process.env.HYDRADB_NAMESPACE || 'default';
+  private readonly cell = process.env.HYDRADB_CELL || 'cell-0';
 
   constructor() {
     const url = this.queryUrl;
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-      throw new Error('TURBOLAY_URL must be an HTTP(S) base URL');
+      throw new Error('HYDRADB_URL must be an HTTP(S) base URL');
     }
-    url.pathname = `${url.pathname.replace(/\/$/, '')}/v1/graphs/${encodeURIComponent(process.env.TURBOLAY_GRAPH || 'default')}/query`;
+    url.pathname = `${url.pathname.replace(/\/$/, '')}/v1/graphs/${encodeURIComponent(process.env.HYDRADB_GRAPH || 'default')}/query`;
   }
 
   private async run(query: string, parameters: Row): Promise<Row[]> {
@@ -61,18 +64,18 @@ export class Turbolay {
     });
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { error?: { code?: string } } | null;
-      throw new Error(`Turbolay HTTP ${response.status}: ${body?.error?.code ?? 'query failed'}`);
+      throw new Error(`HydraDB HTTP ${response.status}: ${body?.error?.code ?? 'query failed'}`);
     }
     const page = await response.json() as Page;
     if (page.next_cursor || !Array.isArray(page.columns) || !Array.isArray(page.rows)) {
-      throw new Error('Incomplete Turbolay response');
+      throw new Error('Incomplete HydraDB response');
     }
     return page.rows.map(row => Object.fromEntries(page.columns.map((key, i) => [key, row[i]!.value ?? null])));
   }
 
   async status() {
     const [result] = await this.run(`
-      MATCH (g:CodeRepository {id:$id})
+      MATCH (g {id:$id})
       RETURN g.repo AS repo,g.snapshot AS snapshot,g.files AS files,g.nodes AS nodes,g.edges AS edges`,
     { id: vertex(this.repo) });
     return result ?? null;
@@ -94,34 +97,47 @@ export class Turbolay {
     { snapshot: await this.snapshot(), text: text.toLowerCase(), kind, limit });
   }
 
+  // The ID already identifies the snapshot. Adding a label or property here makes the
+  // engine scan every symbol instead of looking one up.
   async neighbors(symbol: string, direction: 'in' | 'out') {
     const snapshot = String(await this.snapshot());
     const pattern = direction === 'in' ? '<-[r:CODE_EDGE]-' : '-[r:CODE_EDGE]->';
     return this.run(`
-      MATCH (n:CodeSymbol {id:$id,snapshot:$snapshot})${pattern}(m:CodeSymbol)
+      MATCH (n {id:$id})${pattern}(m)
       RETURN r.kind AS relation,m.symbol AS symbol,m.name AS name,m.path AS path,
              m.startLine AS startLine LIMIT 50`,
-    { id: vertex(snapshot, 'node', symbol), snapshot });
+    { id: vertex(snapshot, 'node', symbol) });
   }
 
-  private async remove(snapshot: string) {
+  private async remove(snapshot: string, abandonedBefore = 0) {
     for (const label of ['CodeSymbol', 'CodeFile']) {
-      await this.run(`MATCH (n:${label} {snapshot:$snapshot}) DETACH DELETE n`, { snapshot });
+      let removed: unknown;
+      do {
+        [{ removed }] = await this.run(`
+          MATCH (n:${label}) WHERE n.snapshot=$snapshot OR (n.repo=$repo AND n.startedAt < $abandonedBefore)
+          WITH n LIMIT 500 DETACH DELETE n RETURN count(n) AS removed`,
+        { snapshot, repo: this.repo, abandonedBefore }) as [Row];
+      } while (removed);
     }
   }
 
   async publish(db: SqliteDatabase) {
     const previous = await this.status();
     const snapshot = randomUUID();
+    const startedAt = Date.now();
     const write = async (table: 'nodes' | 'edges' | 'files', query: string, map: (row: Row) => Row) => {
       let rows: Row[] = [];
       let size = 0;
       let total = 0;
+      const send = async () => {
+        const [page] = await this.run(query, { rows });
+        if (page?.written !== rows.length) throw new Error(`Incomplete HydraDB ${table} write`);
+      };
       for (const row of db.prepare(`SELECT * FROM ${table}`).iterate()) {
         const item = map(row);
         const bytes = Buffer.byteLength(JSON.stringify(item));
         if (rows.length && (rows.length >= 250 || size + bytes > 512 * 1024)) {
-          await this.run(query, { rows });
+          await send();
           rows = [];
           size = 0;
         }
@@ -129,16 +145,17 @@ export class Turbolay {
         size += bytes;
         total++;
       }
-      if (rows.length) await this.run(query, { rows });
+      if (rows.length) await send();
       return total;
     };
     const counts = { files: 0, nodes: 0, edges: 0 };
     try {
       counts.files = await write('files', files, row => ({
-        vertex: vertex(snapshot, 'file', String(row.path)), snapshot, path: row.path, details: JSON.stringify(row),
+        vertex: vertex(snapshot, 'file', String(row.path)), repo: this.repo, startedAt, snapshot, path: row.path,
+        details: JSON.stringify(row),
       }));
       counts.nodes = await write('nodes', symbols, row => ({
-        vertex: vertex(snapshot, 'node', String(row.id)), snapshot, symbol: row.id, name: row.name,
+        vertex: vertex(snapshot, 'node', String(row.id)), repo: this.repo, startedAt, snapshot, symbol: row.id, name: row.name,
         path: row.file_path, kind: row.kind, language: row.language, startLine: row.start_line,
         endLine: row.end_line, qualifiedName: row.qualified_name, details: JSON.stringify(row),
       }));
@@ -146,14 +163,6 @@ export class Turbolay {
         vertex: vertex(snapshot, 'edge', String(row.id)), kind: row.kind, details: JSON.stringify(row),
         source: vertex(snapshot, 'node', String(row.source)), target: vertex(snapshot, 'node', String(row.target)),
       }));
-      for (const [label, total] of [['CodeFile', counts.files], ['CodeSymbol', counts.nodes]] as const) {
-        const [check] = await this.run(`MATCH (n:${label} {snapshot:$snapshot}) RETURN count(n) AS total`, { snapshot });
-        if (check?.total !== total) throw new Error(`Incomplete Turbolay ${label} write`);
-      }
-      const [check] = await this.run(`
-        MATCH (a:CodeSymbol {snapshot:$snapshot})-[r:CODE_EDGE]->(b:CodeSymbol)
-        RETURN count(r) AS total`, { snapshot });
-      if (check?.total !== counts.edges) throw new Error('Incomplete Turbolay edge write');
     } catch (error) {
       await this.remove(snapshot).catch(() => undefined);
       throw error;
@@ -163,9 +172,9 @@ export class Turbolay {
       SET g:CodeRepository,g.repo=row.repo,g.snapshot=row.snapshot,
           g.files=row.files,g.nodes=row.nodes,g.edges=row.edges`,
     { rows: [{ vertex: vertex(this.repo), repo: this.repo, snapshot, ...counts }] });
-    if (previous?.snapshot) {
-      await this.remove(String(previous.snapshot)).catch(() => console.warn('Old snapshot cleanup failed'));
-    }
+    // An index killed halfway cannot clean up. No index runs for a day, so older snapshots are leftovers.
+    await this.remove(String(previous?.snapshot ?? ''), startedAt - 86_400_000)
+      .catch(() => console.warn('Old snapshot cleanup failed'));
     return { repo: this.repo, snapshot, ...counts };
   }
 }

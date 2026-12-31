@@ -2313,7 +2313,7 @@ export class CodeGraph {
     return this.contextBuilder.buildContext(input, options);
   }
 
-  async pushToTurbolay(store: import('./db/turbolay').Turbolay) {
+  async pushToHydraDB(store: import('./db/hydradb').HydraDB) {
     if (this.attachMode) throw new Error('Publishing requires a local index');
     return store.publish(this.db.getDb());
   }

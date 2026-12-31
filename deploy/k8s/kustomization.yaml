@@ -9,9 +9,9 @@ images:
 configMapGenerator:
   - name: spannercg-settings
     literals:
-      - TURBOLAY_URL=https://turbolay.example.com
-      - TURBOLAY_GRAPH=default
-      - TURBOLAY_NAMESPACE=default
-      - TURBOLAY_CELL=cell-0
-      - TURBOLAY_REPO=example
-      - TURBOLAY_SOURCE=/source
+      - HYDRADB_URL=https://hydradb.example.com
+      - HYDRADB_GRAPH=default
+      - HYDRADB_NAMESPACE=default
+      - HYDRADB_CELL=cell-0
+      - HYDRADB_REPO=example
+      - HYDRADB_SOURCE=/source

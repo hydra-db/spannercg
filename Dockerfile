@@ -13,4 +13,4 @@ COPY --from=build /app/dist dist
 USER node
 ENV MCP_HOST=0.0.0.0
 EXPOSE 8080
-CMD ["node","dist/mcp/turbolay.js"]
+CMD ["node","dist/mcp/hydradb.js"]
