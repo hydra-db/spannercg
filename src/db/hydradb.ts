@@ -88,6 +88,19 @@ export class HydraDB {
     return page.rows.map(row => Object.fromEntries(page.columns.map((key, i) => [key, row[i]!.value ?? null])));
   }
 
+  /** For the writes of an index, which can take an hour. All of them can safely run twice. */
+  private async runWithRetries(query: string, parameters: Row) {
+    for (const seconds of [1, 10, 60]) {
+      try {
+        return await this.run(query, parameters);
+      } catch (error) {
+        if (String(error).includes('HydraDB HTTP 4')) throw error;
+        await new Promise(resolve => setTimeout(resolve, seconds * 1000));
+      }
+    }
+    return this.run(query, parameters);
+  }
+
   /** Every repo that was published or queued, with its counts and the state of its index. */
   static async list() {
     const db = new HydraDB('repos');
@@ -153,7 +166,7 @@ export class HydraDB {
     for (const part of ['files', ...PARTS]) {
       let removed: unknown;
       do {
-        [{ removed }] = await this.run(`
+        [{ removed }] = await this.runWithRetries(`
           MATCH (n:${part === 'files' ? 'CodeFile' : 'CodeSymbol'} {part:$part})
           WITH n LIMIT 500 DETACH DELETE n RETURN count(n) AS removed`, { part: `${snapshot}:${part}` }) as [Row];
       } while (removed);
@@ -169,7 +182,7 @@ export class HydraDB {
       let size = 0;
       let total = 0;
       const send = async () => {
-        const [page] = await this.run(query, { rows });
+        const [page] = await this.runWithRetries(query, { rows });
         if (page?.written !== rows.length) throw new Error(`Incomplete HydraDB ${table} write`);
       };
       for (const row of db.prepare(`SELECT * FROM ${table}`).iterate()) {

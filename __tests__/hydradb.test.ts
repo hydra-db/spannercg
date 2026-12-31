@@ -47,6 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -72,10 +73,10 @@ describe('HydraDB Cypher', () => {
 
   it('keeps the old snapshot when a batch fails and cleans only the staged snapshot', async () => {
     const request = vi.fn().mockResolvedValueOnce(page())
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
       .mockResolvedValueOnce(page({ removed: 500 })).mockImplementation(async () => page({ removed: 0 }));
     vi.stubGlobal('fetch', request);
-    await expect(new HydraDB().publish(oneFile)).rejects.toThrow('503');
+    await expect(new HydraDB().publish(oneFile)).rejects.toThrow('403');
     const queries = request.mock.calls.map(([, init]) => JSON.parse(init.body));
     const [{ snapshot }] = queries[0].parameters.rows;
     const removed = queries.slice(2, -1);
@@ -83,6 +84,23 @@ describe('HydraDB Cypher', () => {
       ['files', 'files', 0, 1, 2, 3, 4, 5, 6, 7].map(part => `${snapshot}:${part}`));
     for (const { query } of removed) expect(query).toContain('DETACH DELETE');
     expect(JSON.stringify(queries)).not.toContain('g.snapshot=row.snapshot');
+  });
+
+  it('repeats a write that the database could not answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const answers = [page(), new Response(null, { status: 503 }), new Error('timeout'), page({ written: 1 })];
+    const request = vi.fn(async () => {
+      const answer = answers.shift() ?? page();
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    vi.stubGlobal('fetch', request);
+    // The same file row is also read as a symbol. That write gets no answer rows and ends the test.
+    const published = expect(new HydraDB().publish(oneFile)).rejects.toThrow('Incomplete HydraDB nodes write');
+    await vi.runAllTimersAsync();
+    await published;
+    const bodies = (request.mock.calls as unknown as [URL, RequestInit][]).map(([, init]) => init.body);
+    expect(new Set(bodies.slice(1, 4)).size).toBe(1);
   });
 
   it('does not switch to a snapshot the database stored only in part', async () => {
