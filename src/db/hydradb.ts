@@ -162,7 +162,6 @@ export class HydraDB {
   }
 
   async publish(db: SqliteDatabase) {
-    const previous = await this.status();
     const snapshot = randomUUID();
     const startedAt = Date.now();
     const write = async (table: 'nodes' | 'edges' | 'files', query: string, map: (row: Row) => Row) => {
@@ -219,12 +218,11 @@ export class HydraDB {
           g.files=row.files,g.nodes=row.nodes,g.edges=row.edges`,
     { rows: [{ vertex: vertex(this.repo), repo: this.repo, snapshot, ...counts }] }, this.namespace('repos'));
     try {
-      // An index killed halfway cannot clean up. No index runs for a day, so older snapshots are leftovers.
+      // The previous snapshot, and what an index that was killed left behind.
       const old = await this.run(`
         MATCH (s:CodeSnapshot)
-        WHERE s.repo=$repo AND s.snapshot<>$snapshot AND (s.snapshot=$previous OR s.startedAt<$abandonedBefore)
-        RETURN s.snapshot AS snapshot`,
-      { repo: this.repo, snapshot, previous: previous?.snapshot ?? '', abandonedBefore: startedAt - 86_400_000 });
+        WHERE s.repo=$repo AND s.startedAt<$startedAt
+        RETURN s.snapshot AS snapshot`, { repo: this.repo, startedAt });
       for (const row of old) await this.remove(String(row.snapshot));
     } catch {
       console.warn('Old snapshot cleanup failed');

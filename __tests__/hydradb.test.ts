@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -71,15 +71,14 @@ describe('HydraDB Cypher', () => {
   });
 
   it('keeps the old snapshot when a batch fails and cleans only the staged snapshot', async () => {
-    const request = vi.fn().mockResolvedValueOnce(page({ repo: 'project', snapshot: 'old' })).mockResolvedValueOnce(page())
+    const request = vi.fn().mockResolvedValueOnce(page())
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(page({ removed: 500 })).mockImplementation(async () => page({ removed: 0 }));
     vi.stubGlobal('fetch', request);
     await expect(new HydraDB().publish(oneFile)).rejects.toThrow('503');
     const queries = request.mock.calls.map(([, init]) => JSON.parse(init.body));
-    const [{ snapshot }] = queries[1].parameters.rows;
-    expect(snapshot).not.toBe('old');
-    const removed = queries.slice(3, -1);
+    const [{ snapshot }] = queries[0].parameters.rows;
+    const removed = queries.slice(2, -1);
     expect(removed.map(query => query.parameters.part)).toEqual(
       ['files', 'files', 0, 1, 2, 3, 4, 5, 6, 7].map(part => `${snapshot}:${part}`));
     for (const { query } of removed) expect(query).toContain('DETACH DELETE');
@@ -87,7 +86,7 @@ describe('HydraDB Cypher', () => {
   });
 
   it('does not switch to a snapshot the database stored only in part', async () => {
-    const request = vi.fn().mockResolvedValueOnce(page({ repo: 'project', snapshot: 'old' })).mockResolvedValueOnce(page())
+    const request = vi.fn().mockResolvedValueOnce(page())
       .mockResolvedValueOnce(page({ written: 0 })).mockImplementation(async () => page({ removed: 0 }));
     vi.stubGlobal('fetch', request);
     await expect(new HydraDB().publish(oneFile)).rejects.toThrow('Incomplete');
@@ -109,8 +108,9 @@ describe('graph_index', () => {
     const git = (...args: string[]) => execFileSync('git', ['-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
     git('init', '-q');
     git('commit', '-q', '--allow-empty', '-m', 'first');
-    return git('rev-parse', 'HEAD').toString().trim();
+    return head(name);
   }
+  const head = (name: string) => execFileSync('git', ['-C', join(root, name), 'rev-parse', 'HEAD']).toString().trim();
 
   /** Replaces the database rows that hold the state of each repo. */
   function registry(initial: Record<string, Indexing> = {}) {
@@ -146,23 +146,65 @@ describe('graph_index', () => {
     expect(history).toEqual([]);
   });
 
-  it('continues after a restart, but not with a repo that stopped the server twice', async () => {
+  it('continues after a restart and repeats what is due', async () => {
     const commit = repo('same');
-    repo('moved');
-    for (const name of ['cut', 'fatal', 'fresh']) repo(name);
+    for (const name of ['cut', 'fatal', 'fresh', 'flaky', 'fixed', 'too-big', 'moved']) repo(name);
     const finishedAt = new Date(Date.now() - 86_400_001).toISOString();
     const { states, history } = registry({
       cut: { state: 'running', attempts: 1 },
       fatal: { state: 'running', attempts: 2 },
-      same: { state: 'done', commit, finishedAt },
-      moved: { state: 'done', commit: 'an older one', finishedAt },
+      same: { state: 'done', commit, finishedAt, attempts: 2 },
       fresh: { state: 'done', commit: 'an older one', finishedAt: new Date().toISOString() },
+      flaky: { state: 'failed', commit: head('flaky'), finishedAt, attempts: 2 },
+      'too-big': { state: 'failed', commit: head('too-big'), finishedAt, attempts: 3 },
+      fixed: { state: 'failed', commit: 'an older one', finishedAt, attempts: 3 },
+      moved: { state: 'done', commit: 'an older one', finishedAt },
     });
     new Indexer(`file://${root}/`).start();
     await vi.waitFor(() => expect(states.get('moved')!.state).toBe('failed'), 20_000);
-    expect(history).toEqual(['cut running', 'cut failed', 'fatal failed', 'moved running', 'moved failed']);
-    expect(states.get('fatal')!.error).toContain('more memory');
-    expect(states.get('moved')!.commit).toBe('an older one');
+    expect(history).toEqual(['cut running', 'cut failed', 'fatal failed', ...['flaky', 'fixed', 'moved']
+      .flatMap(name => [`${name} running`, `${name} failed`])]);
+    expect(states.get('fatal')).toMatchObject({ attempts: 3, error: expect.stringContaining('more memory') });
+    expect(states.get('fixed')).toMatchObject({ attempts: 1, commit: head('fixed') });
+  }, 30_000);
+
+  it('does not repeat an index that finished after the list was read', async () => {
+    repo('one');
+    const { states, history } = registry({ one: { state: 'running', attempts: 1 } });
+    vi.mocked(HydraDB.list).mockImplementationOnce(async () => {
+      const rows = [{ repo: 'one', indexing: states.get('one') }];
+      states.set('one', { state: 'done', finishedAt: new Date().toISOString() });
+      return rows;
+    });
+    const indexer = new Indexer(`file://${root}/`);
+    await indexer['resume']();
+    expect(history).toEqual([]);
+    await indexer.add(['one']);
+    expect(history).toEqual(['one queued']);
+    await indexer['last'];
+  });
+
+  it('queues a repo once for concurrent calls, and again after the database failed', async () => {
+    repo('one');
+    const { history } = registry();
+    const indexer = new Indexer(`file://${root}/`);
+    vi.mocked(HydraDB.prototype.track).mockRejectedValueOnce(new Error('HTTP 503'));
+    await expect(indexer.add(['one'])).rejects.toThrow('503');
+    await Promise.all([indexer.add(['one', 'one']), indexer.add(['one'])]);
+    await indexer['last'];
+    expect(history).toEqual(['one queued', 'one running', 'one failed']);
+  }, 30_000);
+
+  it('removes what a killed server left in the scratch directory', async () => {
+    repo('one');
+    registry();
+    const scratch = join(tmpdir(), `spannercg-index-${process.pid}`);
+    mkdirSync(join(scratch, 'one', '.git'), { recursive: true });
+    const indexer = new Indexer(`file://${root}/`);
+    await indexer.add(['one']);
+    await indexer['last'];
+    expect(vi.mocked(HydraDB.prototype.track).mock.lastCall![0].error).toContain('MODULE_NOT_FOUND');
+    expect(existsSync(scratch)).toBe(false);
   }, 30_000);
 
   it('rejects a prefix with credentials or without a trailing slash', () => {
