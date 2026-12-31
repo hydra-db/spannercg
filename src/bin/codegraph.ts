@@ -3055,7 +3055,7 @@ program
 
     if (options.mcp && process.env.HYDRADB_URL) {
       const { startStdio } = await import('../mcp/hydradb');
-      await startStdio(projectPath);
+      await startStdio();
       return;
     }
 

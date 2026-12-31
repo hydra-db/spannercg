@@ -13,5 +13,4 @@ configMapGenerator:
       - HYDRADB_GRAPH=default
       - HYDRADB_NAMESPACE=default
       - HYDRADB_CELL=cell-0
-      - HYDRADB_REPO=example
-      - HYDRADB_SOURCE=/source
+      - GIT_URL_PREFIX=https://github.com/example/

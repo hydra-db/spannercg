@@ -57,17 +57,10 @@ spec:
           volumeMounts:
             - name: scratch
               mountPath: /tmp
-            - name: checkout
-              mountPath: /source
-              readOnly: true
       volumes:
         - name: scratch
           emptyDir:
             sizeLimit: 8Gi
-        - name: checkout
-          persistentVolumeClaim:
-            claimName: spannercg-source
-            readOnly: true
 ---
 apiVersion: v1
 kind: Service

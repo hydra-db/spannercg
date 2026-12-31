@@ -43,7 +43,7 @@ export GRAPH_CYPHER_ENGINE=datafusion RUST_MIN_STACK=33554432 GRAPH_USAGE_REPORT
 
 **Terminal 2 — MCP.** From the SpannerCG checkout, confirm that the metrics
 line says `effective="datafusion"` before continuing. The sample uses a
-disposable checkout, not your own repository.
+disposable Git repository, not your own.
 
 ```bash
 curl -fsS http://127.0.0.1:9090/readyz
@@ -54,8 +54,11 @@ umask 077
 export DEMO="$HOME/.local/share/spannercg-demo"
 test -s "$DEMO/mcp-token" || openssl rand -hex 32 > "$DEMO/mcp-token"
 export MCP_TOKEN="$(cat "$DEMO/mcp-token")" HYDRADB_TOKEN="$(cat "$DEMO/token")"
-export HYDRADB_URL=http://127.0.0.1:8443 HYDRADB_REPO=local-demo HYDRADB_SOURCE="$DEMO/source"
-printf 'export function hello(){return 42}\nexport function caller(){return hello()}\n' > "$HYDRADB_SOURCE/demo.ts"
+export HYDRADB_URL=http://127.0.0.1:8443 GIT_URL_PREFIX="file://$DEMO/source/"
+git init -q "$DEMO/source/local-demo"
+printf 'export function hello(){return 42}\nexport function caller(){return hello()}\n' > "$DEMO/source/local-demo/demo.ts"
+git -C "$DEMO/source/local-demo" add .
+git -C "$DEMO/source/local-demo" -c user.name=demo -c user.email=demo@example.com commit -qm demo
 node dist/mcp/hydradb.js
 ```
 
@@ -63,13 +66,13 @@ node dist/mcp/hydradb.js
 
 ```bash
 export MCP_TOKEN="$(cat "$HOME/.local/share/spannercg-demo/mcp-token")"
-TEST_SYMBOL=hello node scripts/test-hydradb-mcp.mjs --index
+TEST_REPO=local-demo TEST_SYMBOL=hello node scripts/test-hydradb-mcp.mjs --index
 ```
 
 Expect four tools, one file, three nodes, three edges and two incoming
 relationships for `hello`. To use your own client, see [MCP](#mcp).
-To try a real checkout, stop terminal 2, change `HYDRADB_SOURCE` to its
-absolute path and `HYDRADB_REPO` to a new ID, then restart the server.
+To try real repos, stop terminal 2, set `GIT_URL_PREFIX` to where they are, like
+`https://github.com/my-org/`, then restart the server.
 Stop both servers with Ctrl+C. The demo store and tokens persist under
 `$HOME/.local/share/spannercg-demo` until you remove that directory.
 
@@ -96,11 +99,17 @@ For a disposable local backend use `http://127.0.0.1:8443` and that node's token
 `index` and `sync` both rebuild a snapshot. Run one writer per repo, on a
 complete checkout. Use the same `--scip` inputs on each build if required.
 `CodeRepository.snapshot` selects the current `CodeFile` and `CodeSymbol`
-nodes; `CODE_EDGE.kind` identifies each relationship. Each row's `details`
+nodes, whose `part` starts with it; `CODE_EDGE.kind` identifies each relationship. Each row's `details`
 preserves the original metadata as JSON. Every batch is checked before the
 pointer moves, and then the previous snapshot is removed. An index that is killed
 leaves an unreferenced snapshot, which the first index a day later removes. This is
 not an incremental mirror or an import of an existing Spanner database.
+
+Each repo can have its own graph namespace: `{repo}` in `HYDRADB_NAMESPACE` stands
+for the repo name in base64url. The `CodeRepository` nodes are then in the
+namespace of the name `repos`. Without `{repo}` all repos share one namespace.
+A search reads the symbols of a repo in 8 parts, because the database stops a
+query at 100,000 rows. That is enough for about 800,000 symbols per repo.
 
 `HYDRADB_URL` selects this command set instead of legacy Spanner routing.
 The Spanner portal, registry, cross-repo tools and source browsing are not
@@ -128,30 +137,40 @@ then replaces the graph. It leaves the final snapshot in the test store.
 ## MCP
 
 Set `MCP_TOKEN` to a separate, random bearer secret for Streamable HTTP.
-Leave `HYDRADB_SOURCE` unset for read-only tools, ideally with a read-only DB
-credential. Set it to an absolute, trusted checkout to enable `graph_index`;
-any authenticated client can then replace that repo's graph. Clients cannot
-choose a server path or submit arbitrary queries.
+Leave `GIT_URL_PREFIX` unset for read-only tools, ideally with a read-only DB
+credential. Set it to enable `graph_index`:
 
 ```sh
-export HYDRADB_SOURCE=/path/to/checkout
+export GIT_URL_PREFIX=https://github.com/my-org/
+export GIT_TOKEN=...   # only for private repos: read access to their contents
 node dist/mcp/hydradb.js
 ```
 
 Connect a native MCP client to `http://127.0.0.1:8080/mcp` with header
 `Authorization: Bearer <MCP_TOKEN>`. Requests with browser origins are rejected.
-The stateless POST transport exposes `graph_status`, `graph_search` (text),
-`graph_neighbors` (symbol ID and direction `in` or `out`), and optionally
-`graph_index`. `graph_index` returns immediately and indexes in the background;
-`graph_status` then reports `running`, `done` or `failed` with the error. That
-state lives in memory, so run one replica. Search and neighbor results are
-capped at 50. Local stdio clients
-can instead run `node dist/bin/codegraph.js serve --mcp` with the HydraDB env.
+
+| Tool | Arguments |
+| --- | --- |
+| `graph_index` | `{"repos":["api","web"]}`: add or rebuild up to 50 repos under the prefix |
+| `graph_status` | `{}`: every repo with its counts and the state of its last index |
+| `graph_search` | `{"repo":"api","text":"handler"}`: up to 50 symbols |
+| `graph_neighbors` | `{"repo":"api","symbol":"<ID from graph_search>","direction":"in"}`: up to 50 edges |
+
+`graph_index` returns immediately. The server clones the default branch of one
+repo after the other into its temporary directory and indexes it. `graph_status`
+reports `queued`, `running`, `done` or `failed` with the error. Once a day the
+server rebuilds the repos whose default branch moved. The list is in the
+database, so a restarted server continues where it stopped. Run one replica.
+
+Any authenticated client can index and read every repo that `GIT_TOKEN` can
+read under the prefix. Clients cannot choose another host or a server path, or
+submit arbitrary queries. Local stdio clients can instead run
+`node dist/bin/codegraph.js serve --mcp` with the same environment.
 
 From a second terminal with `MCP_TOKEN` set:
 
 ```sh
-TEST_SYMBOL=handleRequest node scripts/test-hydradb-mcp.mjs --index
+TEST_REPO=api TEST_SYMBOL=handleRequest node scripts/test-hydradb-mcp.mjs --index
 ```
 
 Omit `--index` to test an existing graph without writing. Set `MCP_URL` to
@@ -162,14 +181,13 @@ override the default local endpoint.
 Use an instance with Docker and private network access to HydraDB. Build
 from this checkout. Put the variables above, including both tokens, in a
 mode-0600 env file outside the build context (plain `KEY=value`, no `export`).
-Use `HYDRADB_SOURCE=/source` inside the container. The mounted directory
-must be readable by UID 1000. Keep port 8080 off the public security group.
+Keep port 8080 off the public security group.
 
 ```sh
 docker build -t spannercg-mcp:v1 .
 docker run -d --name spannercg-mcp --restart unless-stopped \
   --read-only --tmpfs /tmp --env-file /etc/spannercg.env \
-  -v /srv/checkout:/source:ro -p 127.0.0.1:8080:8080 spannercg-mcp:v1
+  -p 127.0.0.1:8080:8080 spannercg-mcp:v1
 ```
 
 On your laptop, run `ssh -N -L 8080:127.0.0.1:8080 user@instance` and use
@@ -178,11 +196,9 @@ the local client instructions. Only the MCP token is needed on the laptop.
 ## Kubernetes
 
 Push the image to your registry and edit [kustomization.yaml](../deploy/k8s/kustomization.yaml)
-to select its tag, backend and repo. Provision `spannercg-source` as a PVC
-containing that checkout at its root. For read-only serving remove the PVC
-volume, its mount and `HYDRADB_SOURCE`. Provide `spannercg-credentials` via
-your cluster secret manager or a protected env file with only `HYDRADB_TOKEN`
-and `MCP_TOKEN`. Use the intended namespace consistently.
+to select its tag, backend and Git URL prefix. Provide `spannercg-credentials` via
+your cluster secret manager or a protected env file with only `HYDRADB_TOKEN`,
+`MCP_TOKEN` and, for private repos, `GIT_TOKEN`. Use the intended namespace consistently.
 
 ```sh
 kubectl create secret generic spannercg-credentials --from-env-file=/secure/tokens.env
@@ -196,5 +212,5 @@ kubectl port-forward service/spannercg-mcp 8080:8080
 If the backend's certificate comes from a private CA, mount the CA and set
 `NODE_EXTRA_CA_CERTS` to its path.
 The Service is ClusterIP only. Keep it private; use TLS if connecting
-outside a tunnel. Size scratch space and memory for the checkout. Restart
+outside a tunnel. Size scratch space and memory for the largest repo. Restart
 the deployment after rotating credentials.
